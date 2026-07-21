@@ -5,7 +5,7 @@ import { LoggerService } from "@/handlers/logger";
 import type { ILoggerFactory } from "@/handlers/logger-factory";
 import { captureException } from "@sentry/node";
 import { API_STATE } from "@/shared/dtos/api-state.type";
-import { OctoprintType } from "@/services/printer-api.interface";
+import { MoonrakerType, OctoprintType } from "@/services/printer-api.interface";
 
 export class PrinterWebsocketRestoreTask {
   private readonly logger: LoggerService;
@@ -21,7 +21,9 @@ export class PrinterWebsocketRestoreTask {
   async run() {
     const existingSockets = this.printerSocketStore.listPrinterSockets();
     for (const socket of existingSockets) {
-      if (socket.printerType !== OctoprintType) {
+      // OctoPrint + Moonraker both need aborted/closed sockets reset so the
+      // periodic websocket task can attempt a fresh setup/open cycle.
+      if (socket.printerType !== OctoprintType && socket.printerType !== MoonrakerType) {
         continue;
       }
 
@@ -29,12 +31,19 @@ export class PrinterWebsocketRestoreTask {
         if (socket.isClosedOrAborted()) {
           socket.close();
           socket.resetSocketState();
-          this.logger.warn("Socket was closed or aborted, manually removing it");
+          this.logger.warn(
+            `Socket was closed or aborted for printer ${socket.printerId} (type=${socket.printerType}), resetting for reconnect`,
+          );
           continue;
         }
       } catch (e: any) {
         captureException(e);
         this.logger.error(`Resetting WebSocket socket failed for printer with error '${errorSummary(e)}'`, e.stack);
+        continue;
+      }
+
+      // USB silence checks are OctoPrint-specific
+      if (socket.printerType !== OctoprintType) {
         continue;
       }
 

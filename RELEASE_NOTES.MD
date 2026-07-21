@@ -7,6 +7,7 @@
 ## Fixes
 
 - Extends Digest auth for broader PrusaLink support (especially for MK2/MK3 printers with PrusaLink extension on Raspberry Pi)
+- Moonraker websocket reconnect: `needsReopen()` now recovers closed/error sockets; klippy lifecycle events no longer reset an open socket to unopened; RPC request ids and timeouts fixed; restore task also resets aborted Moonraker sockets
 
 ## Chores
 
