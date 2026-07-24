@@ -35,4 +35,12 @@ COPY --from=build /build/dist/ ./dist/
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Declares the HTTP listen port for Hub/Portainer/Unraid UI and `docker inspect`.
+# Publishing still requires `-p 4000:4000` or compose `ports:`.
+ENV SERVER_PORT=4000
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=5 \
+  CMD curl -f "http://127.0.0.1:${SERVER_PORT}/api/v2/auth/login-required" || exit 1
+
 ENTRYPOINT ["bash", "/usr/local/bin/entrypoint.sh"]

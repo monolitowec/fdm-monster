@@ -7,6 +7,7 @@
 ## Fixes
 
 - Extends Digest auth for broader PrusaLink support (especially for MK2/MK3 printers with PrusaLink extension on Raspberry Pi)
+- Docker: declare EXPOSE 4000 + SERVER_PORT, fix entrypoint media/database folder creation, add healthcheck so Portainer/Unraid/Hub show and verify the HTTP port
 
 ## Chores
 
