@@ -107,8 +107,10 @@ export class PrinterSocketStore {
         if (socket.printerType === OctoprintType && (socket as OctoprintWebsocketAdapter).needsReauth()) {
           reauthRequested++;
           // TODO OP close socket
-          const promise = socket.reauthSession().catch();
-          // TODO MR reconnect
+          const promise = socket.reauthSession().catch((e) => {
+            captureException(e);
+            this.logger.error(`Reauth failed for printer ${socket.printerId}: ${errorSummary(e)}`);
+          });
           promisesReauth.push(promise);
         }
       } catch (e) {
@@ -123,12 +125,22 @@ export class PrinterSocketStore {
       try {
         if (socket.needsSetup() || socket.needsReopen()) {
           socketSetupRequested++;
-          const promise = socket
-            .setupSocketSession()
+          const shouldReopen = socket.needsReopen();
+          const promise = Promise.resolve()
+            .then(() => {
+              // Ensure a clean slate before reopening closed/error sockets.
+              if (shouldReopen) {
+                socket.close();
+              }
+              return socket.setupSocketSession();
+            })
             .then(() => {
               socket.open();
             })
-            .catch();
+            .catch((e) => {
+              captureException(e);
+              this.logger.error(`Socket setup/open failed for printer ${socket.printerId}: ${errorSummary(e)}`);
+            });
           promisesOpenSocket.push(promise);
         }
       } catch (e) {

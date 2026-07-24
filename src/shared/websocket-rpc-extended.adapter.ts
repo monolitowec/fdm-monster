@@ -8,6 +8,7 @@ import type { JsonRpcEventDto } from "@/services/moonraker/dto/websocket/json-rp
 
 export abstract class WebsocketRpcExtendedAdapter extends WebsocketAdapter {
   protected logger: LoggerService;
+  private requestIdCounter = 0;
   private readonly requestMap: Map<
     number,
     {
@@ -33,18 +34,17 @@ export abstract class WebsocketRpcExtendedAdapter extends WebsocketAdapter {
       throw new Error("Websocket was not created, cannot send request");
     }
 
-    request.id = request.id++;
+    // Always allocate a unique id; callers may pass a placeholder id.
+    request.id = ++this.requestIdCounter;
 
     // Create a registered promise for the response
     const requestId = request.id;
+    const timeoutMs = options?.timeout ?? 10000;
     const promise = new Promise<JsonRpcResponseDto<R>>((resolve, reject) => {
-      const timeout = setTimeout(
-        () => {
-          this.clearRequest(requestId);
-          reject(new Error(`Websocket RPC Request by ID ${requestId} timed out`));
-        },
-        Math.min(3000, options?.timeout ?? 10000),
-      );
+      const timeout = setTimeout(() => {
+        this.clearRequest(requestId);
+        reject(new Error(`Websocket RPC Request by ID ${requestId} timed out`));
+      }, timeoutMs);
 
       this.requestMap.set(requestId, { resolve, reject, timeout });
     });

@@ -7,6 +7,11 @@
 ## Fixes
 
 - Extends Digest auth for broader PrusaLink support (especially for MK2/MK3 printers with PrusaLink extension on Raspberry Pi)
+<<<<<<< HEAD
+- Moonraker websocket reconnect: `needsReopen()` now recovers closed/error sockets; klippy lifecycle events no longer reset an open socket to unopened; RPC request ids and timeouts fixed; restore task also resets aborted Moonraker sockets
+=======
+- Docker: declare EXPOSE 4000 + SERVER_PORT, fix entrypoint media/database folder creation, add healthcheck so Portainer/Unraid/Hub show and verify the HTTP port
+>>>>>>> b38ab940 (fix(docker): expose port 4000 and harden container startup)
 
 ## Chores
 

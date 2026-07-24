@@ -80,6 +80,7 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   };
   protected logger: LoggerService;
   private socketURL?: URL;
+  private connectionId?: number;
 
   constructor(
     loggerFactory: ILoggerFactory,
@@ -121,7 +122,8 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   }
 
   needsReopen() {
-    return false;
+    const isApiOnline = this.apiState === API_STATE.responding;
+    return isApiOnline && (this.socketState === SOCKET_STATE.closed || this.socketState === SOCKET_STATE.error);
   }
 
   needsSetup() {
@@ -150,7 +152,12 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
 
   open() {
     if (this.socket) {
-      throw new Error(`Socket already exists by printerId, ignoring open request`);
+      // Recover from error/closed races where the socket instance lingered.
+      if (this.socketState === SOCKET_STATE.error || this.socketState === SOCKET_STATE.closed) {
+        this.close();
+      } else {
+        throw new Error(`Socket already exists by printerId, ignoring open request`);
+      }
     }
 
     super.open(this.socketURL);
@@ -158,11 +165,18 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
 
   close() {
     clearInterval(this.refreshPrinterObjectsInterval);
+    this.refreshPrinterObjectsInterval = undefined;
+    this.connectionId = undefined;
     super.close();
   }
 
   async setupSocketSession(): Promise<void> {
-    this.resetSocketState();
+    // Only reset transport state when we are not already on an open socket.
+    // Klippy lifecycle events used to call this while the WS stayed open and
+    // flipped the adapter back to "unopened", which broke reconnect logic.
+    if (!this.isOpened) {
+      this.resetSocketState();
+    }
 
     // Can 404 or 503
     // const oneshot = await this.client.getAccessOneshotToken(this.login);
@@ -212,43 +226,25 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   protected async afterOpened(_: WsEvent): Promise<void> {
     this.setSocketState(SOCKET_STATE.opened);
 
-    const response = await this.sendRequest<ConnectionIdentifyResponseDto, ConnectionIdentifyDto>({
-      jsonrpc: "2.0",
-      method: "server.connection.identify",
-      params: {
-        client_name: "FDM Monster",
-        version: this.serverVersion,
-        type: "other",
-        url: AppConstants.githubUrl,
-      },
-      id: 1,
-    });
-
     try {
-      const query: Partial<Record<KnownPrinterObject, []>> = this.subscriptionObjects;
+      const response = await this.sendRequest<ConnectionIdentifyResponseDto, ConnectionIdentifyDto>({
+        jsonrpc: "2.0",
+        method: "server.connection.identify",
+        params: {
+          client_name: "FDM Monster",
+          version: this.serverVersion,
+          type: "other",
+          url: AppConstants.githubUrl,
+        },
+        id: 1,
+      });
 
-      const result = await this.moonrakerClient.postSubscribePrinterObjects<PrinterObjectsQueryDto<SubscriptionType>>(
-        this.login,
-        response.result.connection_id,
-        query,
-      );
-      this.printerObjects = result.data.result;
-      await this.emitCurrentEvent(this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>);
+      this.connectionId = response.result.connection_id;
+      await this.subscribeAndEmitPrinterObjects(this.connectionId);
     } catch (e) {
-      const ae = e as MoonrakerErrorDto;
-      if (ae.isAxiosError) {
-        if (ae.response?.status === 503) {
-          // shutdown, we should probably mark this host as problematic
-          this.logger.warn(`Klipper host issue ${PP(ae.response.data?.error?.message)}`);
-        } else if (ae.response?.status === 404) {
-          this.logger.error("Error while afterOpened (404) - usually this means Moonraker is still starting");
-        }
-        this.setApiState(API_STATE.noResponse);
-        return;
-      }
-
-      this.logger.error("Unknown error while afterOpened");
+      this.logger.error(`Error while identifying/subscribing Moonraker websocket (${this.printerId}): ${e}`);
       this.setApiState(API_STATE.noResponse);
+      this.setSocketState(SOCKET_STATE.error);
     }
   }
 
@@ -279,22 +275,18 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
         serviceChanged.klipper_mcu?.active_state ||
         serviceChanged.moonraker?.active_state
       ) {
-        this.logger.log("Received notify_service_state_changed, reloading Moonraker printer objects");
-        await this.setupSocketSession();
+        await this.reloadPrinterObjects("notify_service_state_changed");
       }
       return;
     }
     if (eventName === "notify_klippy_ready") {
-      this.logger.log("Received notify_klippy_ready, reloading Moonraker printer objects");
-      return await this.setupSocketSession();
+      return await this.reloadPrinterObjects("notify_klippy_ready");
     }
     if (eventName === "notify_klippy_disconnected") {
-      this.logger.log("Received notify_klippy_disconnected, reloading Moonraker printer objects");
-      return await this.setupSocketSession();
+      return await this.reloadPrinterObjects("notify_klippy_disconnected");
     }
     if (eventName === "notify_klippy_shutdown") {
-      this.logger.log("Received notify_klippy_shutdown, reloading Moonraker printer objects");
-      return await this.setupSocketSession();
+      return await this.reloadPrinterObjects("notify_klippy_shutdown");
     }
 
     if (eventName === "notify_status_update") {
@@ -305,10 +297,15 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
       }
 
       const [data, eventtime] = (event as NotifyStatusUpdate<SubscriptionType>).params!;
+      const currentStatus = this.printerObjects.status;
+      if (!currentStatus) {
+        this.logger.warn("Received notify_status_update before printer objects were loaded");
+        return;
+      }
 
       const subState = Object.keys(data)[0] as keyof SubscriptionType;
-      if (Object.keys((this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>).status).includes(subState)) {
-        this.printerObjects.status = { ...this.printerObjects.status, ...data };
+      if (Object.keys(currentStatus).includes(subState)) {
+        this.printerObjects.status = { ...currentStatus, ...data };
         this.printerObjects.eventtime = eventtime;
         await this.emitCurrentEvent(this.printerObjects);
       } else {
@@ -322,6 +319,7 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
 
   protected async afterClosed(event: any) {
     this.setSocketState("closed");
+    this.connectionId = undefined;
     delete this.socket;
     await this.emitEvent(WsMessage.WS_CLOSED, "connection closed");
   }
@@ -329,6 +327,52 @@ export class MoonrakerWebsocketAdapter extends WebsocketRpcExtendedAdapter imple
   protected async onError(error: any) {
     this.setSocketState("error");
     await this.emitEvent(WsMessage.WS_ERROR, error?.length ? error : "connection error");
+  }
+
+  private async reloadPrinterObjects(reason: string): Promise<void> {
+    this.logger.log(`Received ${reason}, reloading Moonraker printer objects`);
+
+    try {
+      if (this.connectionId && this.isOpened) {
+        await this.subscribeAndEmitPrinterObjects(this.connectionId);
+        return;
+      }
+
+      await this.updateCurrentStateSafely();
+    } catch (e) {
+      this.logger.error(`Could not reload Moonraker printer objects after ${reason}: ${e}`);
+      this.setApiState(API_STATE.noResponse);
+    }
+  }
+
+  private async subscribeAndEmitPrinterObjects(connectionId: number): Promise<void> {
+    const query: Partial<Record<KnownPrinterObject, []>> = this.subscriptionObjects;
+
+    try {
+      const result = await this.moonrakerClient.postSubscribePrinterObjects<PrinterObjectsQueryDto<SubscriptionType>>(
+        this.login,
+        connectionId,
+        query,
+      );
+      this.printerObjects = result.data.result;
+      this.setApiState(API_STATE.responding);
+      await this.emitCurrentEvent(this.printerObjects as PrinterObjectsQueryDto<SubscriptionType>);
+    } catch (e) {
+      const ae = e as MoonrakerErrorDto;
+      if (ae.isAxiosError) {
+        if (ae.response?.status === 503) {
+          // shutdown, we should probably mark this host as problematic
+          this.logger.warn(`Klipper host issue ${PP(ae.response.data?.error?.message)}`);
+        } else if (ae.response?.status === 404) {
+          this.logger.error("Error while subscribing (404) - usually this means Moonraker is still starting");
+        }
+        this.setApiState(API_STATE.noResponse);
+        return;
+      }
+
+      this.logger.error("Unknown error while subscribing to Moonraker printer objects");
+      this.setApiState(API_STATE.noResponse);
+    }
   }
 
   private async updateCurrentStateSafely() {

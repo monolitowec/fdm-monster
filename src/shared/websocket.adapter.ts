@@ -17,8 +17,24 @@ export abstract class WebsocketAdapter {
   }
 
   public close() {
-    this.socket?.close();
+    const socket = this.socket;
     delete this.socket;
+    if (!socket) {
+      return;
+    }
+
+    // Drop handlers before closing so a later intentional reopen is not
+    // overwritten by a stale close/error event from this socket instance.
+    socket.onopen = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    socket.onmessage = null;
+
+    try {
+      socket.close();
+    } catch {
+      // Ignore close races on already-terminating sockets
+    }
   }
 
   public allowEmittingEvents() {
@@ -40,13 +56,28 @@ export abstract class WebsocketAdapter {
     if (!url) {
       throw new Error("Cant setup up websocket, URL may not be empty.");
     }
-    this.socket = new WebSocket(url, {
+    const socket = new WebSocket(url, {
       handshakeTimeout: AppConstants.defaultWebsocketHandshakeTimeout,
     });
-    this.socket.onopen = (event) => this.onOpen(event);
-    this.socket.onerror = (error) => this.onError(error);
-    this.socket.onclose = (event) => this.onClose(event);
-    this.socket.onmessage = (message) => this.onMessage(message.data);
+    this.socket = socket;
+
+    // Ignore events from a previous socket after close()+reopen races.
+    socket.onopen = (event) => {
+      if (this.socket !== socket) return;
+      this.onOpen(event);
+    };
+    socket.onerror = (error) => {
+      if (this.socket !== socket) return;
+      this.onError(error);
+    };
+    socket.onclose = (event) => {
+      if (this.socket !== socket) return;
+      this.onClose(event);
+    };
+    socket.onmessage = (message) => {
+      if (this.socket !== socket) return;
+      this.onMessage(message.data);
+    };
   }
 
   /**
