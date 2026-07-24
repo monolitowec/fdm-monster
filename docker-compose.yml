@@ -24,14 +24,22 @@ services:
       restart_policy:
         delay: 5s
         window: 120s
+    # Host:Container — image EXPOSE is 4000; keep these in sync with SERVER_PORT.
     ports:
       - "4000:4000"
     environment:
+      - SERVER_PORT=4000
       - MEDIA_PATH=/app/media
       - DATABASE_PATH=/app/database
     volumes:
       - fdmm-media:/app/media
       - fdmm-database:/app/database
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:4000/api/v2/auth/login-required"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
   # This section requires an explict docker network that allows the container to
   #  utilize an IP directly on the host interface. Reference macvlan setup at
